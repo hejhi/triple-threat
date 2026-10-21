@@ -23,13 +23,13 @@ Record the resolved target (the path, or the merge-base as a commit SHA), its fi
 At the start of each round after the first, re-read this file. Then spawn the round's read-only subagents in one message so they run in parallel:
 
 - **Full round**: round 1, and any round after one with a `high` **fix**. Spawn all three slices over the whole scope.
-- **Follow-up round**: every other round. Spawn the slices whose brief the previous round's fixes could affect, judged by what the fixes changed rather than by which slice found them; when unsure, spawn all three. The reviewers review the previous round's fix edits, with the rest of the scope as context.
+- **Follow-up round**: every other round. Spawn the slices whose brief the previous round's fixes could affect, judged by what the fixes changed rather than by which slice found them; when unsure, spawn all three.
 
-Always spawn new subagents; never resume a previous round's. Before the round first edits or creates a file, copy the file, or an empty file in place of a new one, to a temporary directory; these copies are the round's snapshot. Each prompt contains:
+Always spawn new subagents; never resume a previous round's. Before any fix first edits or creates a file, copy the file, or an empty file in place of a new one, to a temporary directory; these copies are the snapshot. Each prompt contains:
 
 1. One brief from [Slices](#slices), verbatim.
 2. The [reviewer rules](#reviewer-rules), verbatim.
-3. The resolved target, scope, and purpose; in a follow-up round, also the previous round's fix edits, as the diff from that round's snapshot to the working tree.
+3. The resolved target, scope, and purpose; in a follow-up round, also every fix edit made so far, as the diff from the snapshot to the working tree.
 4. The ledger (empty in round 1).
 
 ## 3. Judge
@@ -79,6 +79,7 @@ Stop at the first condition that holds; otherwise start the next round:
 
 - End condition and rounds run.
 - Fixes: one line each; mark the final round's as unreviewed.
+- Net size of the fixes: lines added and removed, from the snapshot to the working tree.
 - Rejections: one line each, with the reason.
 - Escalations, if any.
 
@@ -99,7 +100,7 @@ Find code and prose that can be smaller or plainer with the same behavior:
 - Coined terms in names or prose where the codebase or its domain has an established one.
 - Prose that is verbose, repeats itself or the code, or narrates history and process; comments that state what instead of why.
 
-Never propose removing validation at trust boundaries, error handling that prevents data loss, security measures, accessibility, calibration values hardware requires, or anything the change explicitly requires. Name what to delete or replace, and with what; prefer deletion. A shorter version that is harder to read is not simpler.
+Never propose removing validation at trust boundaries, error handling that prevents data loss, security measures, accessibility, or anything the change explicitly requires. Name what to delete or replace, and with what; prefer deletion. A shorter version that is harder to read is not simpler.
 
 ### Correctness and design
 
