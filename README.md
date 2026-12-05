@@ -1,19 +1,18 @@
 # triple-threat
 
-A simple agent skill that runs critical but practical reviews and fixes in rounds. Each round, the main orchestrating agent dispatches fresh subagents to review in parallel, each one focusing on a different slice of concerns:
+An agent skill that runs critical, practical code reviews and fixes in rounds. Each round, the orchestrating agent dispatches fresh subagents in parallel across three dimensions, and each reviewer verifies its candidates in a temporary scratch copy before reporting them:
 
-- **Simplicity**: code and prose that can be smaller or plainer with the same behavior.
-- **Correctness and design**: subtle bugs, performance, accessibility, test coverage, and design.
-- **Security**: exploitable issues with a reachable attack path.
+- **Simplicity**: dead code, over-wide internal signatures, defensive bloat for impossible states, premature abstractions, and duplicate logic—verified by caller checks and passing builds/tests after deletion.
+- **Correctness and design**: subtle bugs, contract mismatches, realistic performance bottlenecks, UI accessibility, public-interface test gaps, and layering flaws—verified by failing reproduction tests and mutation checks.
+- **Security**: exploitable issues with a reachable attack path—verified by isolated reproductions or concrete attacker-to-sink traces.
 
-When the subagents finish, the orchestrating agent: 
-- verifies each finding they return against the code, reproducing high- and medium-severity defects and vulnerabilities with a failing test or a run against scratch data where feasible
-- reasons about them as part of the larger system
-- accepts practical addressable issues only
-- fixes the ones it accepts at their root cause
-- re-reads the skill file and invokes a new round: after a high-severity fix, a full review; otherwise, a review of the fixes by only the slices they might affect
+When the subagents finish, the orchestrating agent:
+- checks each finding and its verification against the whole system
+- groups shared root causes and resolves cross-dimension conflicts
+- fixes accepted issues at their root cause and drops unjustified downstream guards
+- re-reads the skill file and runs another round on any shard that has not cleared (all three dimensions after a high-severity fix touching it; affected dimensions otherwise), passing only prior rejections and user rulings so reviewers keep fresh eyes
 
-The review loop pauses for the user's decision when a finding needs one, and stops when a round produces no high- or medium-severity fixes, when its fixes affect no slice, or after four rounds.
+The loop pauses when a finding needs a user decision, and stops after four rounds or when all shards clear (no high-severity fixes touching a shard and either no medium-severity fixes, only test-addition or internal dead-code deletion medium fixes with checks passing, or fixes affecting no dimension). Style preferences and non-code files are ignored.
 
 Note: Any changes made stay uncommitted.
 
@@ -26,20 +25,20 @@ npx skills add hejhi/triple-threat
 ## Usage
 
 ```text
-/triple-threat              # changes since the default branch, including uncommitted files
-/triple-threat <path>       # the files under a path
-/triple-threat <git-ref>    # changes since a ref, including uncommitted files
+/triple-threat              # code changes since the default branch, including uncommitted files
+/triple-threat <path>       # code files under a path
+/triple-threat <git-ref>    # code changes since a ref, including uncommitted files
 ```
 
-Plain-language instructions after the target apply to every round, for example:
+Large targets are partitioned along module boundaries into parallel shards that clear independently across rounds. Plain-language instructions after the target apply to every round, for example:
 
 ```text
-/triple-threat src also run each slice through codex exec in read-only mode
+/triple-threat src focus on public API compatibility
 ```
 
 ## Requirements
 
-An agent that runs subagents in parallel, such as Claude Code or Codex.
+An agent that runs subagents in parallel with command and temporary scratch access, such as Claude Code or Codex.
 
 ## License
 
