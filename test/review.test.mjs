@@ -92,11 +92,25 @@ test('check-shards lists one reviewer for a small shard, or one per dimension, u
     [HEADER, '- A [medium effort] correctness: a.ts', '- A [medium effort] security: a.ts'], cwd);
 });
 
-test('check-shards lists one reviewer per shard in a later round, with the dimensions each file needs', () => {
-  const affects = { 'a.ts': ['security'], 'b.ts': ['correctness', 'security'] };
-  listsReviewers([...reviewed, finding(1, 'medium', 'fix', { affects }), shard(2, 'A', 'a.ts', 'b.ts')],
-    ['round 2: shards are valid. Reviewers with no marks recorded:', '- A [medium effort] correctness: b.ts; security: a.ts, b.ts'],
-    folder({ 'a.ts': 400, 'b.ts': 400 }));
+test('later rounds use the same reviewer limit, with the code and dimensions each file needs', () => {
+  const round2 = 'round 2: shards are valid. Reviewers with no marks recorded:';
+  const cwd = folder({ 'a.ts': 900, 'b.ts': 900 });
+  const reviewers = (affects, expected) =>
+    listsReviewers([...reviewed, finding(1, 'medium', 'fix', { affects }), shard(2, 'A', 'a.ts', 'b.ts')], [round2, ...expected], cwd);
+  // Lines 101-200 are under review in two dimensions and count once.
+  reviewers({ 'a.ts:1-200': ['security'], 'a.ts:101-300': ['correctness'], 'b.ts:801-900': ['correctness', 'security'] },
+    ['- A [medium effort] correctness: a.ts:101-300, b.ts:801-900; security: a.ts:1-200, b.ts:801-900']);
+  reviewers({ 'a.ts:1-200': ['security'], 'a.ts:101-301': ['correctness'], 'b.ts:801-900': ['correctness', 'security'] },
+    ['- A [medium effort] correctness: a.ts:101-301, b.ts:801-900', '- A [medium effort] security: a.ts:1-200, b.ts:801-900']);
+});
+
+test('a range counts no more lines than its whole file would', () => {
+  const { cwd, write } = repository({ 'a.ts': 900 });
+  write('a.ts', 910);
+  listsReviewers([
+    { targets: ['a.ts'], base: 'HEAD' }, shard(1, 'A', 'a.ts'), ...readAll(1, ['a.ts']),
+    finding(1, 'medium', 'fix', { affects: { 'a.ts:1-800': ['correctness', 'security'] } }), shard(2, 'A', 'a.ts'),
+  ], ['round 2: shards are valid. Reviewers with no marks recorded:', '- A [medium effort] correctness: a.ts:1-800; security: a.ts:1-800'], cwd);
 });
 
 test('split entries with the same name go to one reviewer', () => {
@@ -349,6 +363,29 @@ test('next reviews what fixes affect, including files outside the target', () =>
   ], ['review: round 2', '- a.ts: simplicity, correctness, security', '- b.ts: correctness, security', '- lib/c.ts: correctness']);
 });
 
+test('next narrows a file to the ranges that fixes affect in each dimension', () => {
+  const fixes = (...affects) => affects.map((value) => finding(1, 'medium', 'fix', { affects: value }));
+  succeeds('next', [...reviewed, ...fixes(
+    { './a.ts:10-20': ['security', 'correctness'], 'a.ts:50-60': ['security'] }, { 'a.ts:15-30': ['security'], 'a.ts:31-40': ['security'] },
+    { 'b.ts:5-9': ['correctness'] }, { 'b.ts': ['correctness'] },
+  )], ['review: round 2', '- a.ts:10-20: correctness', '- a.ts:10-40: security', '- a.ts:50-60: security', '- b.ts: correctness']);
+});
+
+test('a later round needs marks only for the ranges under review', () => {
+  const entries = [...reviewed, finding(1, 'medium', 'fix', { affects: { 'a.ts:10-40': ['security'] } }), shard(2, 'A', 'a.ts')];
+  succeeds('next', [...entries, marks(2, 'security', { read: ['a.ts:10-40'] })], ['stop: clear after round 2']);
+  failsWith('next', [...entries, marks(2, 'security', { read: ['a.ts:10-30'] })], /a\.ts:31-40 has no read or unread mark for security in round 2/);
+});
+
+test('unread code and open questions put the whole file back under review', () => {
+  const entries = [...reviewed, finding(1, 'medium', 'fix', { affects: { 'a.ts:10-40': ['security'] } }), shard(2, 'A', 'a.ts')];
+  const files = ['a.ts:10-40'];
+  const unread = marks(2, 'security', { unread: files });
+  succeeds('next', [...entries, unread, marks(2, 'security', { split: 'A1', files }), unread], ['review: round 3', '- a.ts: security']);
+  succeeds('next', [...entries, marks(2, 'security', { read: files, again: { 'a.ts:12': 'overflow?' } })],
+    ['review: round 3', '- a.ts: security', 'open question: a.ts:12 (security) — overflow?']);
+});
+
 test('next stops once nothing needs another review', () => {
   succeeds('next', [...reviewed, finding(1, 'low', 'fix', { affects: { 'a.ts': 'all' } })], ['stop: clear after round 1']);
 });
@@ -470,7 +507,10 @@ test('malformed records are rejected with every faulty line named', () => {
   /line 1: not valid JSON/, /line 2: expected an object/, /line 3: expected an object/, /line 4: "files" must be a non-empty list/,
   /line 5: "round" must be .*; "dimension" must be .*; "read" must be/,
   /line 6: "severity" is missing; "serverity" does not belong in a verdict entry/,
-  /line 7: "again" must be/, /line 8: a\.ts:9-3 ends before it starts/);
+  /line 7: "again" must be/, /line 8: a\.ts:9-3 is not a valid line range/);
+  for (const range of ['a.ts:9-3', 'a.ts:0-5']) {
+    failsWith('next', [...reviewed, finding(1, 'high', 'fix', { affects: { [range]: 'all' } })], /line 6: a\.ts:\d-\d is not a valid line range/);
+  }
   failsWith('next', [''], /no targets/, /no shards/);
   failsWith('next', [finding(1, 'medium', 'reject'), finding(1, 'medium', 'reject', { reason: 'style', affects: {} }), finding(1, 'low', 'fix', { ruling: 'yes' })],
     /line 1: "reason" is missing/, /line 2: "affects" does not belong/, /line 3: "ruling" does not belong/);
@@ -492,7 +532,6 @@ test('names cannot forge output lines or pass for a line range', () => {
     assert.match(errors[0], /^error: line 6: .*one line/);
   }
   failsWith('check-shards', [{ targets: ['a.ts', 'a.ts:1-end'] }], /line 1: "targets" must be .*without a line range/);
-  failsWith('next', [...reviewed, finding(1, 'high', 'fix', { affects: { 'a.ts:3-9': 'all' } })], /line 6: "affects" must be .*without a line range/);
 });
 
 test('a base that git would read as an option is rejected', () => {
@@ -509,7 +548,7 @@ test('the entries documented in SKILL.md and the references are valid', () => {
   const others = ['simplicity', 'correctness'].map((dimension) => marks(1, dimension, { read: ['src/a.ts', 'src/b.ts'] }));
   const splitReturned = marks(1, 'security', { read: ['src/b.ts:401-end'] });
   const expected = [
-    'review: round 2', '- src/a.ts: simplicity, correctness, security',
+    'review: round 2', '- src/a.ts:5-48: simplicity, correctness', '- src/a.ts: security',
     'open question: src/a.ts:40 (security) — <open question>',
   ];
   succeeds('next', [...documented, ...others, splitReturned], expected);

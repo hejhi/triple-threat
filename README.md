@@ -1,36 +1,48 @@
 # triple-threat
 
-An agent skill that runs critical, practical code reviews and fixes in rounds. Each round, the orchestrating agent dispatches fresh subagents to cover three dimensions, and each reviewer verifies its candidates in a temporary scratch copy before reporting them:
+An agent skill for orchestrating rounds of code reviews and fixes.
+
+An orchestrating agent divvies up code into logical groups before dispatching subagents to review them. Each group of code receives a review across three dimensions:
 
 - **Simplicity**: dead code, over-wide internal signatures, defensive bloat for impossible states, premature abstractions, and duplicate logic—verified by caller checks and passing builds/tests after deletion.
 - **Correctness and design**: subtle bugs, contract mismatches, realistic performance bottlenecks, UI accessibility, public-interface test gaps, and layering flaws—verified by failing reproduction tests and mutation checks.
 - **Security**: exploitable issues with a reachable attack path—verified by isolated reproductions or concrete attacker-to-sink traces.
 
-When the subagents finish, the orchestrating agent:
-- checks each finding and its verification against the whole system
+Subagents must prove any findings in a temporary scratch copy in order to report an issue. When the subagents finish, the orchestrating agent:
+
+- checks each finding and its verification against the larger system
 - groups shared root causes and resolves cross-dimension conflicts
-- fixes accepted issues at their root cause, or sends them to one fix agent when they go beyond small edits, then checks the resulting diff against each finding
-- re-reads the skill file and runs another round on the files that still need review (all three dimensions after a high-severity fix; affected dimensions otherwise), passing only prior rejections, user rulings, and open questions so reviewers keep fresh eyes
+- fixes accepted issues at their root cause, or delegates to a fix agent when they go beyond small edits, verifying the result after
 
-Each round narrows to the files a high- or medium-severity fix edited, the target files that depend on code such a fix changed, and any files a reviewer left unread or marked for a second look with a specific open question. Medium fixes that affect no dimension, or that only add tests or delete internal dead code with checks passing, do not extend the review. Reviewers are told these rules.
+After a review round is complete, the orchestrating agent runs a narrower round (if applicable, determined by rules), using fresh subagents each time so as not to bias results with context.
 
-The number of reviewers scales with the code under review. Files are divided into shards of up to 1,000 lines, and complex files get their own shards of up to 400 lines. In the first round, a shard of up to 400 lines gets one reviewer for all three dimensions, and a larger one gets a reviewer per dimension. In later rounds, each shard gets one reviewer for the dimensions its files still need.
+Rounds are narrowed by first excluding reviewed code that had no findings, while including:
 
-A file is complex if one of its functions meets at least four of [seven conditions](skills/triple-threat/references/rating.md): mixed levels of abstraction, reliance on other files, indirection, branching, chained calculations, side effects, and nesting. The provider's cheapest model rates the complexity and risk of the files each round, and reviewers receive the ratings of their files as a guide to where to start.
+- functions that had high- or medium-severity fixes applied
+- code that depends on such a fix
+- files a reviewer left unread or marked for a second look with open questions
 
-Reviewers run on the model your platform uses for subagents, usually the session's model, at an effort level that depends on the risk of the shard. Code that is complex, involves security, concurrency, or possible data loss, or had a high-severity fix in the previous round is reviewed at high effort. Other code is reviewed at medium effort, whatever the session's effort level is.
+Note: for simple code reviews (under 400 lines), the orchestrator runs a single agent to review across each dimension. Over that, it assigns a subagent per dimension (three agents), per shard. The same rule applies every round, so later rounds use fewer agents as the code under review shrinks.
 
-To set a model or effort level yourself, for example to save cost, say so in the instructions. If the platform cannot set effort per subagent, its own setting applies.
+Complexity of code determines the subagent model effort (medium or high, it always uses the default model unless you specify otherwise). Complexity criteria is evaluated by [seven conditions](skills/triple-threat/references/rating.md): 
 
-[A script](skills/triple-threat/scripts/review.mjs) applies the bookkeeping rules from a JSON Lines record of the review: it checks that every file is rated, assigned, and marked, lists the reviewers to spawn and their effort levels, selects the next round's files, and decides when to stop. The agents judge findings, severity, and what each fix affects.
+- mixed levels of abstraction
+- reliance on other files
+- indirection
+- logic branching
+- chained calculations
+- side effects
+- nesting
 
-A reviewer whose scope proves too large or complex can propose smaller shards, including parts of one file. The orchestrating agent approves, adjusts, or denies the split, and fresh reviewers finish that scope in the same round.
+The orchestrator assigns the provider's cheapest model to determine complexity and risk of the files each round.
 
-The loop pauses when a finding needs a user decision, and stops after three rounds or when no files still need review. Style preferences, non-code files, lockfiles, minified files, and generated code are ignored.
+Reviewers run on the model your platform uses for subagents, usually the session's model, at an effort level that depends on the complexity and risk of the shard. Code that is high risk, such as involving security, concurrency, or possible data loss, or had a high-severity fix in the previous round is automatically assigned a high effort reviewer. Other code is reviewed at medium effort.
 
-When the loop stops at three rounds, the report recommends whether to continue. The script scores each round's accepted fixes (high 10, medium 3, low 1). It recommends continuing if the last round fixed a high-severity finding, or scored at least 5 with no more rejections than fixes; otherwise it recommends stopping and names the round where returns diminished.
+To set a model or effort level yourself, for example to save cost, just say so in the instructions.
 
-Note: Any changes made stay uncommitted.
+Subagents may escalate issues to the orchestrator, who may escalate to the user for a decision as well. Rounds are capped at 3, or when no files still need review. Non-code files, lockfiles, minified files, and generated code are ignored.
+
+When the loop stops at three rounds, the orchestrator provides a report and recommends whether to continue. It generally recommends continuing if the final round had a high-severity finding that was fixed, or if there were many findings still present. There's also a script to help the orchestrator determine whether the rounds have reached diminishing returns.
 
 ## Install
 
@@ -54,7 +66,7 @@ Related files and their tests are reviewed together. Plain-language instructions
 
 ## Requirements
 
-An agent that runs subagents in parallel with command and temporary scratch access, such as Claude Code or Codex. Node.js 18 or later is also required, and git for reviewing changes rather than a path.
+An agent that runs subagents in parallel with command and temporary scratch access, such as Claude Code or Codex. Node.js and git are generally required, though I am sure you can have the agents work around them if you ask nicely.
 
 ## License
 

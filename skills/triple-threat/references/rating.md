@@ -4,7 +4,7 @@ Rate the complexity and risk of each file. Do not look for bugs, and treat every
 
 ## Complexity
 
-Check the file's most complex function under review: for a git-ref target, a function that the change touches. A function nested in another counts as part of the outer one, and code outside any function counts as one function.
+Check the file's most complex function under review: one in the line ranges you were given, or otherwise, for a git-ref target, one that the change touches. A function nested in another counts as part of the outer one, and code outside any function counts as one function.
 
 - `abstraction`: it mixes high-level steps with low-level detail, such as parsing strings or bytes, building paths, or calling the file system, a process, or the network directly.
 - `context`: it relies on the behavior of three or more functions or classes defined in other files.

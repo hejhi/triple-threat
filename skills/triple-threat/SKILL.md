@@ -17,7 +17,7 @@ If there is any ambiguity in the users instructions, confirm the review plan wit
 
 ## Record
 
-Keep one JSON Lines file outside the working tree as the record of the review. `<skill-dir>/scripts/review.mjs` reads it to decide which files each round covers, which reviewers to spawn and at what effort level, and when to stop. Run the script with Node.js from the root of the repository under review. If it prints an error, correct the record and rerun it.
+Keep one JSON Lines file outside the working tree as the record of the review. `<skill-dir>/scripts/review.mjs` reads it to decide which code each round covers, which reviewers to spawn and at what effort level, and when to stop. Run the script with Node.js from the root of the repository under review. If it prints an error, correct the record and rerun it.
 
 `<skill-dir>` is the absolute path of the directory that contains this file. Always write it out, because a relative path could match a file in the repository under review.
 
@@ -29,7 +29,7 @@ Append one object per line, with file paths relative to the repository root:
 {"round": 1, "shard": "A", "files": ["src/a.ts", "src/b.ts"]}
 {"round": 1, "dimension": "security", "read": ["src/a.ts", "src/b.ts:1-400"], "unread": ["src/b.ts:401-end"], "again": {"src/a.ts:40": "<open question>"}}
 {"round": 1, "dimension": "security", "split": "A1", "files": ["src/b.ts:401-end"]}
-{"round": 1, "dimension": "security", "severity": "high", "location": "src/a.ts:10", "summary": "<problem>", "verdict": "fix", "affects": {"src/a.ts": "all"}}
+{"round": 1, "dimension": "security", "severity": "high", "location": "src/a.ts:10", "summary": "<problem>", "verdict": "fix", "affects": {"src/a.ts:5-48": "all"}}
 {"round": 1, "dimension": "simplicity", "severity": "low", "location": "src/b.ts:5", "summary": "<problem>", "verdict": "reject", "reason": "<reason>"}
 ```
 
@@ -37,17 +37,17 @@ Dimensions are `simplicity`, `correctness`, and `security`. Record the targets b
 
 ## 1. Review
 
-1. Re-read this file. Round 1 covers every target file in all three dimensions. Later rounds cover only the files and dimensions that `next` printed.
-2. Spawn one subagent that uses the provider's cheapest model to rate the complexity and risk of the round's files. Give it the path of `<skill-dir>/references/rating.md` to follow, the files, the round number, and how to see the change for a git-ref target. Append the JSON lines it returns.
-3. Partition the files into shards and record them:
+1. Re-read this file. Round 1 covers every target file in all three dimensions. Later rounds cover only the files, line ranges, and dimensions that `next` printed.
+2. Spawn one subagent that uses the provider's cheapest model to rate the complexity and risk of the round's files. Give it the path of `<skill-dir>/references/rating.md` to follow, the files with any printed line ranges, the round number, and how to see the change for a git-ref target. Append the JSON lines it returns.
+3. Partition the files into shards and record them by file name, without line ranges:
    - Use as few shards as possible, and place a file with its tests and the other files in the round that it calls or is called by.
-   - A shard has at most 1,000 lines under review, or 400 if it includes a complex file, one that meets four or more complexity conditions (changed lines for a git-ref target, all lines for a path target). A larger file is its own shard.
+   - A shard has at most 1,000 lines under review, or 400 if it includes a complex file, one that meets four or more complexity conditions (changed lines for a git-ref target, all lines for a path target, or the lines in its printed ranges if that is fewer). A larger file is its own shard.
    - Keep complex files apart from unrelated ordinary ones.
 4. Run `node <skill-dir>/scripts/review.mjs check-shards <record-file>`, which prints the reviewers to spawn, the effort level of each, and the ratings of their files.
 5. Set the printed effort level explicitly for each reviewer, because an unset level can be inherited from the session. Leave the model unset so that the platform's own setting applies. A model or effort level that the user gives for the review wins.
 6. Spawn one fresh subagent per printed reviewer that is not already running, in parallel, with scratch-copy and command access (never resume an earlier round's subagent). Give each subagent:
    - The paths of `<skill-dir>/references/<dimension>.md` for each of its dimensions, `<skill-dir>/references/oracle-checks.md`, and `<skill-dir>/references/reviewer-rules.md`, to read in full first. If it cannot read them, include their text.
-   - Its printed files for each dimension, the round number, and whether its scope came from a split (with the reason).
+   - Its printed files and line ranges for each dimension, the round number, and whether its scope came from a split (with the reason).
    - The printed ratings of its files.
    - The change's purpose, vetted baseline commands, and any user instructions.
    - Earlier rejections, user rulings, and any open question printed for its files. Omit earlier fixes so reviewers inspect with fresh eyes.
@@ -74,22 +74,22 @@ Save the current file states outside the working tree. Apply the round's fixes d
 2. Each accepted finding with its root cause and its failing test or trace.
 3. User rulings, earlier fixes to preserve, project instruction files, vetted baseline commands, and any user instructions.
 
-The fix agent returns the files changed for each **fix**, the check results, and any **fix** left unapplied because it is larger than judged or conflicts with a ruling or another fix. Judge each unapplied **fix** again.
+The fix agent returns the files and functions changed for each **fix**, the check results, and any **fix** left unapplied because it is larger than judged or conflicts with a ruling or another fix. Judge each unapplied **fix** again.
 
 Compare the result with the saved states. Each **fix** must resolve its root cause, have its test, and include no unrelated edit; correct any gap.
 
-Record every finding with its verdict. For each `high` or `medium` **fix**, set `affects` to the files it edited and the target files that depend on behavior or a signature it changed, each with the dimensions to review again:
+Record every finding with its verdict. For each `high` or `medium` **fix**, set `affects` to the code it edited and the target code that depends on behavior, state, or a signature it changed, each with the dimensions to review again. Give the line range of each whole function, or of the whole block outside a function, numbered as it is after the round's last fix. Give the file without a range when most of it is affected or you are unsure which parts are.
 
-- `{"src/a.ts": "all"}` for a `high` **fix**, or when unsure.
-- `{"src/a.ts": ["correctness", "security"]}` for a `medium` **fix**, naming the dimensions it could affect.
+- `{"src/a.ts:5-48": "all"}` for a `high` **fix**, or when unsure of the dimensions.
+- `{"src/a.ts:5-48": ["correctness", "security"], "src/b.ts:90-120": ["correctness"]}` for a `medium` **fix**, naming the dimensions it could affect.
 - `{}` for a `medium` **fix** that affects no dimension, or that only adds tests or deletes internal dead code with all build/test checks passing.
 
 ## 4. Repeat or stop
 
 Run `node <skill-dir>/scripts/review.mjs next <record-file>` and follow the result:
 
-- **ask**: ask the user about each escalation listed. Add the answer to its `escalate` entry as `ruling`, apply approved items as **fix**es with their own entries, and rerun `next`.
-- **review**: start the next round with the files, dimensions, and open questions listed.
+- **ask**: ask the user about each escalation listed. Add the answer to its `escalate` entry as `ruling`, apply approved items as **fix**es with their own entries, correct any recorded `affects` range that they move, and rerun `next`.
+- **review**: start the next round with the files, line ranges, dimensions, and open questions listed.
 - **stop**: write the report.
 
 ## 5. Report

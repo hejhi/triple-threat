@@ -17,6 +17,7 @@ const WEIGHTS = { high: 10, medium: 3, low: 1 };
 const MIN_YIELD = 5;
 // Finite, so that a range covered through its last line leaves no gap.
 const LAST_LINE = Number.MAX_SAFE_INTEGER;
+const WHOLE_FILE = { start: 1, end: LAST_LINE };
 
 // Control characters and line separators are rejected so that a file name cannot add lines to the printed result.
 const isText = (value) => typeof value === 'string' && value.trim() !== '' && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
@@ -63,8 +64,8 @@ const FIELDS = {
   reason: TEXT,
   ruling: TEXT,
   affects: [
-    (value) => isMap(value) && Object.values(value).every(isDimensions) && !Object.keys(value).some(hasRange),
-    'an object of "<file>": "all" or a list of dimensions, with each file on one line and without a line range',
+    (value) => isMap(value) && Object.values(value).every(isDimensions),
+    'an object of "<file>" or "<file>:<start>-<end>": "all" or a list of dimensions, with each file on one line',
   ],
 };
 // The first kind whose `key` is present describes the entry.
@@ -106,7 +107,7 @@ else next();
 function checkShards() {
   const active = activeFiles(round);
   const shards = groupBy(inRound('shard', round), ({ name }) => name);
-  const sizes = shardSizes(shards);
+  const sizes = shardSizes(shards, active);
   const ratings = new Map(inRound('rating', round).map((rating) => [rating.file, rating]));
   const countMet = (conditions, file) => conditions.filter((condition) => ratings.get(file)?.met[condition]).length;
   const isComplex = ({ file }) => countMet(COMPLEXITY, file) >= MIN_COMPLEX_CONDITIONS;
@@ -128,11 +129,10 @@ function checkShards() {
   const shardReviewers = [...shards].flatMap(([name, files]) => {
     const parts = DIMENSIONS.flatMap((dimension) =>
       files
-        .filter(({ file }) => active.get(file).has(dimension))
-        .map(({ file }) => ({ file, dimension, scope: file, returned: marks(round, dimension, file).length > 0 })),
+        .flatMap(({ file }) => active.get(file).filter((scope) => scope.dimension === dimension))
+        .map((scope) => ({ ...scope, scope: formatScope(scope), returned: marks(round, dimension, scope.file).length > 0 })),
     );
-    // One reviewer covers every dimension of a small shard, and of any shard after round 1.
-    const isCombined = round > 1 || sizes.get(name) <= MAX_COMBINED_LINES;
+    const isCombined = sizes.get(name) <= MAX_COMBINED_LINES;
     const reviewers = isCombined ? [parts] : [...groupBy(parts, ({ dimension }) => dimension).values()];
     return reviewers.map((reviewer) => ({ name, parts: reviewer }));
   });
@@ -172,8 +172,8 @@ function next() {
   const active = activeFiles(round + 1);
   if (active.size && round < MAX_ROUNDS) {
     console.log(`review: round ${round + 1}`);
-    for (const [file, dimensions] of active) {
-      console.log(`- ${file}: ${DIMENSIONS.filter((dimension) => dimensions.has(dimension)).join(', ')}`);
+    for (const [scope, list] of groupBy([...active.values()].flat(), formatScope)) {
+      console.log(`- ${scope}: ${list.map(({ dimension }) => dimension).join(', ')}`);
     }
     printQuestions(openQuestions());
     return;
@@ -181,7 +181,7 @@ function next() {
 
   console.log(`stop: ${active.size ? 'cap' : 'clear'} after round ${round}`);
   if (active.size) printYields();
-  for (const [file, dimension] of unreadFiles(round)) console.log(`unread: ${file} (${dimension})`);
+  for (const scope of unreadScopes(round)) console.log(`unread: ${formatScope(scope)} (${scope.dimension})`);
   printQuestions(openQuestions());
 }
 
@@ -216,25 +216,36 @@ function printYields() {
   );
 }
 
-// Each file to review in round `r`, with the dimensions to review it in.
+// The code to review in round `r`: for each file, the line ranges to review in each dimension.
 function activeFiles(r) {
-  if (r === 1) return new Map(targets.map((file) => [file, new Set(DIMENSIONS)]));
-  const active = new Map();
-  const add = (file, dimensions) => active.set(file, new Set([...(active.get(file) ?? []), ...dimensions]));
-  for (const { severity, affects } of inRound('finding', r - 1)) {
-    if (severity !== 'low') for (const { file, dimensions } of affects ?? []) add(file, dimensions);
-  }
-  for (const [file, dimension] of unreadFiles(r - 1)) add(file, [dimension]);
-  for (const { file, dimension } of inRound('again', r - 1)) add(file, [dimension]);
-  return active;
+  const scopes = r === 1 ? targets.flatMap((file) => wholeFile(file, DIMENSIONS)) : [
+    ...inRound('finding', r - 1).flatMap(({ severity, affects }) => (severity === 'low' ? [] : affects ?? []))
+      .flatMap(({ dimensions, ...scope }) => dimensions.map((dimension) => ({ ...scope, dimension }))),
+    // These were marked before the round's fixes moved lines, so their ranges no longer apply.
+    ...[...unreadScopes(r - 1), ...inRound('again', r - 1)].flatMap(({ file, dimension }) => wholeFile(file, [dimension])),
+  ];
+  return new Map([...groupBy(scopes, ({ file }) => file)].map(([file, list]) => [
+    file,
+    DIMENSIONS.flatMap((dimension) =>
+      merge(list.filter((scope) => scope.dimension === dimension)).map((range) => ({ file, dimension, ...range })),
+    ),
+  ]));
 }
 
-function unreadFiles(r) {
-  return activePairs(r).filter(([file, dimension]) => !isRead(r, dimension, file));
+function wholeFile(file, dimensions) {
+  return dimensions.map((dimension) => ({ file, dimension, ...WHOLE_FILE }));
+}
+
+function activeScopes(r) {
+  return [...activeFiles(r).values()].flat();
+}
+
+function unreadScopes(r) {
+  return activeScopes(r).filter((scope) => uncovered(scope, marks(r, scope.dimension, scope.file, ['read'])).length);
 }
 
 function isRead(r, dimension, file) {
-  return !uncovered({ start: 1, end: LAST_LINE }, marks(r, dimension, file, ['read'])).length;
+  return !uncovered(WHOLE_FILE, marks(r, dimension, file, ['read'])).length;
 }
 
 function shardProblems(r) {
@@ -263,19 +274,21 @@ function shardProblems(r) {
 }
 
 // The number of lines under review in each shard.
-function shardSizes(shards) {
+function shardSizes(shards, active) {
   const changed = base ? changedLines() : new Map();
   // Files that git treats as binary have no line counts, and untracked files are not in the diff.
-  const linesUnderReview = ({ file }) => (changed.get(file) >= 0 ? changed.get(file) : wholeFileLines(file));
+  const linesInFile = (file) => (changed.get(file) >= 0 ? changed.get(file) : wholeFileLines(file));
+  const linesInRanges = (file) => merge(active.get(file) ?? []).reduce((sum, { start, end }) => sum + end - start + 1, 0);
+  const linesUnderReview = ({ file }) => Math.min(linesInFile(file), linesInRanges(file));
   return new Map([...shards].map(([name, files]) => [name, files.reduce((sum, file) => sum + linesUnderReview(file), 0)]));
 }
 
 function recordProblems(r) {
   const active = activeFiles(r);
   return [
-    ...activePairs(r).flatMap(([file, dimension]) =>
-      uncovered({ start: 1, end: LAST_LINE }, marks(r, dimension, file)).map(
-        (gap) => `${formatScope({ file, ...gap })} has no read or unread mark for ${dimension} in round ${r}`,
+    ...activeScopes(r).flatMap((scope) =>
+      uncovered(scope, marks(r, scope.dimension, scope.file)).map(
+        (gap) => `${formatScope({ ...scope, ...gap })} has no read or unread mark for ${scope.dimension} in round ${r}`,
       ),
     ),
     ...inRound('split', r)
@@ -299,7 +312,7 @@ function unruled(r) {
 
 function inactive(list, active) {
   return list
-    .filter(({ file, dimension }) => !active.get(file)?.has(dimension))
+    .filter(({ file, dimension }) => !active.get(file)?.some((scope) => scope.dimension === dimension))
     .map(({ at, file, dimension, round: r }) => `${at}: ${file} is not under ${dimension} review in round ${r}`);
 }
 
@@ -318,10 +331,6 @@ function isReturned(split) {
   );
 }
 
-function activePairs(r) {
-  return [...activeFiles(r)].flatMap(([file, dimensions]) => [...dimensions].map((dimension) => [file, dimension]));
-}
-
 function overlap(a, b) {
   return a.start <= b.end && b.start <= a.end;
 }
@@ -336,6 +345,11 @@ function uncovered(scope, ranges) {
   }
   if (start <= scope.end) gaps.push({ start, end: scope.end });
   return gaps;
+}
+
+// Joins ranges that overlap or meet: the lines outside every gap between them.
+function merge(ranges) {
+  return uncovered(WHOLE_FILE, uncovered(WHOLE_FILE, ranges));
 }
 
 function formatScope({ file, start, end }) {
@@ -389,7 +403,10 @@ function parse(text) {
     else parsed.push(...flatten(value).map((entry) => ({ ...entry, at })));
   }
   problems.push(
-    ...parsed.filter(({ start, end }) => start > end).map((scope) => `${scope.at}: ${formatScope(scope)} ends before it starts`),
+    ...parsed
+      .flatMap((entry) => [entry, ...(entry.affects ?? []).map((scope) => ({ ...scope, at: entry.at }))])
+      .filter(({ start, end }) => start < 1 || start > end)
+      .map((scope) => `${scope.at}: ${formatScope(scope)} is not a valid line range`),
     ...parsed
       .filter(({ kind, at, file, ...scope }) =>
         kind === 'unread' && parsed.some((read) => read.kind === 'read' && read.at === at && read.file === file && overlap(read, scope)),
@@ -433,7 +450,7 @@ function flatten(value) {
   if (value.split) return value.files.map((file) => ({ kind: 'split', round: r, dimension, name: value.split, ...parseScope(file) }));
   if (value.verdict) {
     const affects = value.affects && Object.entries(value.affects).map(([file, dimensions]) => ({
-      file: posix.normalize(file),
+      ...parseScope(file),
       dimensions: dimensions === 'all' ? DIMENSIONS : dimensions,
     }));
     return [{ ...value, kind: 'finding', affects }];
@@ -451,7 +468,7 @@ function flatten(value) {
 }
 
 function parseScope(text) {
-  const { file, start, end } = /^(?<file>.+?)(?::(?<start>[1-9]\d*)-(?<end>\d+|end))?$/.exec(text).groups;
+  const { file, start, end } = /^(?<file>.+?)(?::(?<start>\d+)-(?<end>\d+|end))?$/.exec(text).groups;
   return {
     file: posix.normalize(file),
     start: Number(start ?? 1),
